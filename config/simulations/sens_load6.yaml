@@ -1,0 +1,8 @@
+# Load 6
+defaults:
+  - default
+  - _self_
+
+label: sens_load6
+buyer:
+  load_mw: 6

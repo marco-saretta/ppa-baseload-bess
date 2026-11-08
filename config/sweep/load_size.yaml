@@ -9,7 +9,7 @@ simulations:
 hydra:
   sweeper:
     params:
-      simulations.buyer.load_mw: 5,10,15,20,25,30,40
+      simulations.buyer.load_mw: 5,6,8,10,15
   callbacks:
     positions:
       _target_: ppa_baseload_bess.data_ops.data_visualizer.SweepPositionCallback

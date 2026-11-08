@@ -32,19 +32,20 @@ class DataVisualizer:
         self.cfg = cfg
         self.model = model
         self.has_solution = model.m.SolCount > 0
-
         self.out_dir = Path(self.cfg.paths.results) / self.cfg.simulations.label
 
-        self.read_results()
-        self.plot_earnings_G_over_time()
-        self.plot_earnings_G_per_scenario()
-        self.plot_surplus_vs_M()  
-        self.plot_positions() 
+        self.plot_positions()  
         self.plot_preferences() 
 
         if not self.has_solution:
-                    log.warning("Vasiliki there is no solution, so I will be skipping the plots")
-                    return
+            log.warning("Vasiliki there is no solution, so I will be skipping the contract plots")
+            return
+
+        # Plots that need the contract (S*, M*): their files exist only for solved runs
+        self.read_results()
+        self.plot_earnings_G_over_time()
+        self.plot_earnings_G_per_scenario()
+        self.plot_surplus_vs_M()
         
 
     def read_results(self) -> None:
