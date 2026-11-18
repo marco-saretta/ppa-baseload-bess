@@ -151,3 +151,8 @@ class DataLoader:
         self.beta_G = sim_cfg.cvar.generator.beta
         self.alpha_L = sim_cfg.cvar.buyer.alpha
         self.beta_L = sim_cfg.cvar.buyer.beta
+        self.bess_size = sim_cfg.bess.size
+        self.bess_c_rate = sim_cfg.bess.c_rate
+        self.bess_eta_cha = sim_cfg.bess.eta_cha
+        self.bess_eta_dis = sim_cfg.bess.eta_dis
+        self.bess_SOC_start = sim_cfg.bess.SOC_start

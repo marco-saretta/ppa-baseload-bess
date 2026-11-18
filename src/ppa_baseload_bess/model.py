@@ -10,19 +10,6 @@ from .utils.risk import risk_adjusted
 
 logger = logging.getLogger(__name__)
 
-# Stochastic model with CVaR: each side's utility is a mix of its expected profit and the
-# expected profit in its worst scenarios (CVaR):
-#   u = (1 - beta) * E[profit] + beta * CVaR_alpha[profit]
-# alpha and beta come from config/simulations/<label>.yaml, block `cvar`, one pair per side.
-#
-# TODO 6 - Check the result, with the default config the model is now OPTIMAL:
-#   - Set beta = 0 for both sides: you are back to the stochastic model. Which status, and why?
-#   - With beta > 0, compute w_G + w_L from variables.csv. Is it still zero? Where does the
-#     gain come from? Compare scenarios.csv with and without the contract.
-#   - Change tau. How do w_G and w_L split? Does S or M change, and why that one?
-#   - Is M unique? Fix M to a few values around the optimum (M_lower = M_upper in the
-#     config) and compare w_G + w_L.
-
 
 class Model:
     def __init__(self, cfg: DictConfig, data) -> None:
@@ -70,25 +57,21 @@ class Model:
         self.alpha_L, self.beta_L = self.data.alpha_L, self.data.beta_L  # buyer
 
         # --- Generator ---
-        # Solar only. The series is the total for all of Denmark: clip the negative measurements
-        # to zero, scale to a 0..1 profile and multiply by the installed capacity of the plant.
         solar = sc.solar.clip(min=0)
         self.P_G = self.data.solar_mw * solar / solar.max()  # MW
         # Revenue from selling all production at spot, without the contract
         self.rev_G = self.dt * (self.spot * self.P_G).sum(axis=0)  # EUR per scenario, shape (S,)
 
         # --- Buyer ---
-        # The series is the whole DK1 business consumption: keep its shape and scale it so
-        # that the buyer's average load is the one in the config.
         consumption = sc.consumption
         self.P_L = self.data.load_mw * consumption / consumption.mean()  # MW
         # Cost of buying all the load at spot, without the contract. A cost, so negative.
         self.cost_L = -self.dt * (self.spot * self.P_L).sum(axis=0)  # EUR per scenario, shape (S,)
 
-        # TODO 5 - Disagreement points: the utility without the contract, measured like u_G and u_L
+        # Disagreement points: the utility without the contract, measured like u_G and u_L
         #   d = (1 - beta) * E[profit] + beta * CVaR_alpha[profit]
-        # With the plain expected values, d would be measured differently from u: since
-        # CVaR <= E, u at M = 0 would already be below d and the model would be infeasible.
+            # With the plain expected values, d would be measured differently from u: since
+            # CVaR <= E, u at M = 0 would already be below d and the model would be infeasible.
         self.d_G = risk_adjusted(self.rev_G, self.p, self.alpha_G, self.beta_G)  # EUR
         self.d_L = risk_adjusted(self.cost_L, self.p, self.alpha_L, self.beta_L)  # EUR
 
@@ -126,6 +109,12 @@ class Model:
         self.v.VaR_aux_G = self.m.addMVar(self.S, lb=0, name="VaR_aux_G")  # EUR, shape (S,)
         self.v.VaR_L = self.m.addVar(lb=-GRB.INFINITY, name="VaR_L")
         self.v.VaR_aux_L = self.m.addMVar(self.S, lb=0, name="VaR_aux_L")
+
+        #BESS
+        self.v.bess_SOC = self.m.addMVar(shape=self.T, lb=0, ub=self.data.bess_size)
+        self.v.bess_p_cha = self.m.addMVar(shape=self.T, lb=0, ub=self.data.bess_size*self.data.bess_c_rate)
+        self.v.bess_p_dis = self.m.addMVar(shape=self.T, lb=0, ub=self.data.bess_size*self.data.bess_c_rate)
+
         logger.info("End adding variables")
 
     def add_constraints(self):
@@ -174,6 +163,10 @@ class Model:
         # --- Nash bargaining ---
         self.m.addGenConstrLog(v.w_G, v.log_w_G, name="log_gain_G")  # log_w_G = log(w_G)
         self.m.addGenConstrLog(v.w_L, v.log_w_L, name="log_gain_L")
+
+        # ---BESS ---
+        self.m.addConstr(v.bess_SOC[0] == self.data.bess_size*self.data.bess_SOC_start)
+        self.m.addConstr(v.bess_SOC[1:] == v.bess_SOC[:-1] + self.data.bess_eta_cha*v.bess_p_cha[1:] - self.data.bess_eta_dis*v.bess_p_dis[1:])
 
         logger.info("End adding contraints")
 
