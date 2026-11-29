@@ -39,6 +39,10 @@ contract:
   # Bargaining power tau of the generator in the Nash objective, 0..1. The buyer has 1 - tau.
   tau: 0.5
 
+  # Sufficiency target theta, 0..1: share of the contracted energy M*H that must be covered
+  # in every scenario by own PV or stored PV in the same time step. 0 = no target.
+  target: 0.0
+
 # --- CVaR ---------------------------------------------------------------------
 
 # Risk aversion of each side. Utility = (1 - beta) * E[profit] + beta * CVaR_alpha[profit]:

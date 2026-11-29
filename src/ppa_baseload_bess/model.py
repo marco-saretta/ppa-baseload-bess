@@ -13,7 +13,7 @@ logger = logging.getLogger(__name__)
 
 class Model:
     def __init__(self, cfg: DictConfig, data) -> None:
-        """Create the (still empty) optimization model.
+        """Create the optimization model.
 
         Decision variables and constraints are added by later build steps.
         """
@@ -34,22 +34,44 @@ class Model:
         self.m = gp.Model("ppa_baseload_bess")
         self.m.Params.NonConvex = 2  # Allow bilinear terms (S×M, gamma×S)
         self.m.Params.FeasibilityTol = 1e-6  # Constraint violation tolerance
+        self.m.Params.MIPGap = 1e-7 # Stop only when within 1e-5 % of optimal: the battery's value is tiny next to the objective
         self.m.Params.OutputFlag = 0  # Suppress Gurobi console output
         self.m.Params.TimeLimit = 420  # Hard stop at 7 minutes
         self.m.Params.DualReductions = 0  # Report INFEASIBLE or UNBOUNDED, not the ambiguous INF_OR_UNBD
 
         logger.info("Initialized Gurobi model %r", self.m.ModelName)
 
+    def add_battery(self, m, prefix: str = ""):
+        """Battery feasible set B_ω (Section 4): variables and constraints B1–B5, shape (T, S),
+        added to the Gurobi model m. Used for the contract model, and in Step 5 for the no-contract LP."""
+        dt = self.dt
+        e = m.addMVar((self.T, self.S), lb=0, ub=self.E_max, name=f"{prefix}SOC")  # B2: 0 ≤ e ≤ E̅
+        p_c = m.addMVar((self.T, self.S), lb=0, ub=self.P_bess, name=f"{prefix}P_cha")  # B3: 0 ≤ p^c ≤ P̅^B
+        p_d = m.addMVar((self.T, self.S), lb=0, ub=self.P_bess, name=f"{prefix}P_dis")  # B3: 0 ≤ p^d ≤ P̅^B
+
+        # B1: e_t = e_{t-1} + η^c·p^c_t·Δt − p^d_t·Δt/η^d,  e_0 = E_0
+        m.addConstr(
+            e[0, :] == self.E0 + dt * (self.eta_c * p_c[0, :] - p_d[0, :] / self.eta_d), name=f"{prefix}soc_start"
+        )
+        m.addConstr(
+            e[1:, :] == e[:-1, :] + dt * (self.eta_c * p_c[1:, :] - p_d[1:, :] / self.eta_d), name=f"{prefix}soc"
+        )
+        # B4: p^c ≤ P^PV, charging only from own PV
+        m.addConstr(p_c <= self.P_G, name=f"{prefix}charge_from_pv")
+        # B5: e_T ≥ E_0, the LAST step only
+        m.addConstr(e[-1, :] >= self.E0, name=f"{prefix}soc_end")
+        return e, p_c, p_d
+
     def add_parameters(self):
         logger.info("Start adding parameters")
+
         sc = self.data.sc  # scenario data, every series has shape (T, S)
         self.p = sc.probabilities  # probability of each scenario, shape (S,)
         self.T = self.data.n_timesteps
         self.S = self.data.n_scenarios
         self.dt = self.data.dt  # hours per time step, MW * dt = MWh
         self.spot = sc.spot_prices  # EUR/MWh
-        # Sum of the spot price over the horizon in each scenario, shape (S,): the spot value of
-        # 1 MW of baseload is dt * spot_sum[s]
+        # Sum of the spot price over the horizon in each scenario, shape (S,): the spot value of 1 MW of baseload is dt * spot_sum[s]
         self.spot_sum = self.spot.sum(axis=0)
 
         # --- Risk aversion ---
@@ -57,8 +79,8 @@ class Model:
         self.alpha_L, self.beta_L = self.data.alpha_L, self.data.beta_L  # buyer
 
         # --- Generator ---
-        solar = sc.solar.clip(min=0)
-        self.P_G = self.data.solar_mw * solar / solar.max()  # MW
+        solar = np.asarray(sc.solar).clip(min=0)
+        self.P_G = self.data.solar_mw * solar / solar.max()  # P^PV = P̅^PV · ρ, MW, shape (T, S)
         # Revenue from selling all production at spot, without the contract
         self.rev_G = self.dt * (self.spot * self.P_G).sum(axis=0)  # EUR per scenario, shape (S,)
 
@@ -75,6 +97,17 @@ class Model:
         self.d_G = risk_adjusted(self.rev_G, self.p, self.alpha_G, self.beta_G)  # EUR
         self.d_L = risk_adjusted(self.cost_L, self.p, self.alpha_L, self.beta_L)  # EUR
 
+        # --- Battery (inputs, Section 2) ---
+        self.E_max = self.data.bess_size  # E̅: energy capacity, MWh
+        self.P_bess = self.data.bess_size * self.data.bess_c_rate  # P̅^B = γ·E̅: charge/discharge power, MW
+        self.eta_c = self.data.bess_eta_cha  # η^c: charging efficiency
+        self.eta_d = self.data.bess_eta_dis  # η^d: discharging efficiency
+        self.E0 = self.data.bess_size * self.data.bess_SOC_start  # E_0: energy at the start (and minimum at the end), MWh
+
+        # --- Sufficiency target (input, Section 2) ---
+        self.theta = self.data.target  # θ: share of M·H that must be matched by own energy
+        self.H = self.T * self.dt  # H = T·Δt: hours in the horizon
+
         logger.info("End adding parameters")
 
     def add_variables(self):
@@ -89,6 +122,7 @@ class Model:
 
         # Generator
         self.v.profit_G = self.m.addMVar(self.S, lb=-GRB.INFINITY, name="profit_G")  # per scenario, EUR
+        self.v.profit_G_bess = self.m.addMVar(self.S, lb=-GRB.INFINITY, name="profit_G_bess")  # per scenario, EUR
         self.v.u_G = self.m.addVar(lb=-GRB.INFINITY, name="u_G")  # utility with the contract, EUR
 
         # Buyer
@@ -102,18 +136,13 @@ class Model:
         self.v.log_w_L = self.m.addVar(lb=-GRB.INFINITY, name="log_w_L")
 
         # CVaR terms
-        # VaR: the profit threshold of the worst (1 - alpha) share of scenarios. Free: the buyer's
-        # profits are all negative, so its VaR is too.
-        # VaR_aux: per scenario, how far the profit falls below VaR (0 if above), EUR.
         self.v.VaR_G = self.m.addVar(lb=-GRB.INFINITY, name="VaR_G")  # EUR
         self.v.VaR_aux_G = self.m.addMVar(self.S, lb=0, name="VaR_aux_G")  # EUR, shape (S,)
         self.v.VaR_L = self.m.addVar(lb=-GRB.INFINITY, name="VaR_L")
         self.v.VaR_aux_L = self.m.addMVar(self.S, lb=0, name="VaR_aux_L")
 
-        #BESS
-        self.v.bess_SOC = self.m.addMVar(shape=self.T, lb=0, ub=self.data.bess_size)
-        self.v.bess_p_cha = self.m.addMVar(shape=self.T, lb=0, ub=self.data.bess_size*self.data.bess_c_rate)
-        self.v.bess_p_dis = self.m.addMVar(shape=self.T, lb=0, ub=self.data.bess_size*self.data.bess_c_rate)
+        # BESS: feasible set B_ω (B1–B5), variables and constraints together
+        self.v.bess_SOC, self.v.bess_p_cha, self.v.bess_p_dis = self.add_battery(self.m)
 
         logger.info("End adding variables")
 
@@ -125,35 +154,32 @@ class Model:
         T = self.T
 
         # --- Generator ---
-        # In scenario s the generator is paid S for the baseload volume M, sells its production
-        # at spot and pays the spot price for M:
         #   profit_G[s] = sum_t dt * (S * M + spot[t, s] * (P_G[t, s] - M))
         # The sums over t are already taken (rev_G, spot_sum), so this is one matrix
         # constraint of shape (S,): one row per scenario.
-        self.m.addConstr(v.profit_G == dt * (T * v.S * v.M - self.spot_sum * v.M) + self.rev_G, name="profit_G")
-        # TODO 3 - Utility of the generator with CVaR
-        #   CVaR_G = VaR_G - 1 / (1 - alpha_G) * sum_s p[s] * VaR_aux_G[s]
+        self.m.addConstr(v.profit_G == dt * (T * v.S * v.M - self.spot_sum * v.M) + self.rev_G, name="profit_G") #CANNOT use spot_sum anymore
+
+        self.rev_G_bess = dt*(self.spot*(v.bess_p_dis-v.bess_p_cha)).sum(axis=0)
+        self.m.addConstr(v.profit_G_bess == dt * (T * v.S * v.M - self.spot_sum * v.M) + self.rev_G + self.rev_G_bess, name="profit_G_bess") 
+        # CVaR_G = VaR_G - 1 / (1 - alpha_G) * sum_s p[s] * VaR_aux_G[s]
         self.cvar_G = v.VaR_G - (1 / (1 - self.alpha_G)) * (p @ v.VaR_aux_G)
         self.m.addConstr(
-            v.u_G == (1 - self.beta_G) * (p @ v.profit_G) + self.beta_G * self.cvar_G, name="utility_G"
+            v.u_G == (1 - self.beta_G) * (p @ v.profit_G_bess) + self.beta_G * self.cvar_G, name="utility_G"
         )
-        # TODO 4 - Shortfall of the generator below VaR_G, one row per scenario
-        self.m.addConstr(v.VaR_aux_G >= v.VaR_G - v.profit_G, name="cvar_aux_G")
+        
+        self.m.addConstr(v.VaR_aux_G >= v.VaR_G - v.profit_G_bess, name="cvar_aux_G")
         self.m.addConstr(v.w_G == v.u_G - self.d_G, name="gain_G")
 
         # --- Buyer ---
-        # The mirror image: the buyer pays S for M, receives the spot price for M and buys its
-        # whole load at spot:
         #   profit_L[s] = sum_t dt * (-S * M + spot[t, s] * (M - P_L[t, s]))
         self.m.addConstr(v.profit_L == dt * (-T * v.S * v.M + self.spot_sum * v.M) + self.cost_L, name="profit_L")
-        # TODO 1 - Utility of the buyer with CVaR
         #   u_L = (1 - beta_L) * E[profit_L] + beta_L * CVaR_L
         #   CVaR_L = VaR_L - 1 / (1 - alpha_L) * sum_s p[s] * VaR_aux_L[s]
         self.cvar_L = v.VaR_L - (1 / (1 - self.alpha_L)) * (p @ v.VaR_aux_L)
         self.m.addConstr(
             v.u_L == (1 - self.beta_L) * (p @ v.profit_L) + self.beta_L * self.cvar_L, name="utility_L"
         )
-        # TODO 2 - Shortfall of the buyer below VaR_L: VaR_aux_L[s] >= VaR_L - profit_L[s], and
+        #   Shortfall of the buyer below VaR_L: VaR_aux_L[s] >= VaR_L - profit_L[s], and
         #   VaR_aux_L[s] >= 0 from its lower bound. ">=" is enough: VaR_aux_L enters the utility
         #   with a minus sign, and the objective maximises the utility, so the solver pushes
         #   VaR_aux_L down until one of the two bounds is tight: max(VaR_L - profit_L[s], 0).
@@ -163,10 +189,6 @@ class Model:
         # --- Nash bargaining ---
         self.m.addGenConstrLog(v.w_G, v.log_w_G, name="log_gain_G")  # log_w_G = log(w_G)
         self.m.addGenConstrLog(v.w_L, v.log_w_L, name="log_gain_L")
-
-        # ---BESS ---
-        self.m.addConstr(v.bess_SOC[0] == self.data.bess_size*self.data.bess_SOC_start)
-        self.m.addConstr(v.bess_SOC[1:] == v.bess_SOC[:-1] + self.data.bess_eta_cha*v.bess_p_cha[1:] - self.data.bess_eta_dis*v.bess_p_dis[1:])
 
         logger.info("End adding contraints")
 

@@ -1,0 +1,17 @@
+# @package _global_
+sweep_name: bess_compare
+
+simulations:
+  label: bess_compare_size${simulations.bess.size}
+
+hydra:
+  sweeper:
+    params:
+      simulations.bess.size: 0,4          # 0 = no battery; replace 4 with your size
+  callbacks:
+    plot:
+      _target_: ppa_baseload_bess.data_ops.data_visualizer.SweepCallback
+      sweep_name: bess_compare
+      x: bess_size
+      x_label: Battery size [MWh]
+      kind: bar

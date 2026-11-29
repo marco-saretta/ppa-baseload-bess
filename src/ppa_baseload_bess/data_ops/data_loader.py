@@ -147,6 +147,7 @@ class DataLoader:
         self.M_lower = sim_cfg.contract.M_lower
         self.M_upper = sim_cfg.contract.M_upper
         self.tau = sim_cfg.contract.tau
+        self.target = sim_cfg.contract.target
         self.alpha_G = sim_cfg.cvar.generator.alpha
         self.beta_G = sim_cfg.cvar.generator.beta
         self.alpha_L = sim_cfg.cvar.buyer.alpha
@@ -156,3 +157,5 @@ class DataLoader:
         self.bess_eta_cha = sim_cfg.bess.eta_cha
         self.bess_eta_dis = sim_cfg.bess.eta_dis
         self.bess_SOC_start = sim_cfg.bess.SOC_start
+        
+
