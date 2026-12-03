@@ -1,0 +1,35 @@
+# @package _global_
+# Sweeping beta for generator and load.
+# Run with:  uv run main.py --multirun +sweep=beta_grid
+
+# Marks the runs as part of this sweep: the exporter adds one row per run to results/sweep_beta_grid.csv
+sweep_name: beta_grid
+
+# Each run gets its own label, built from its two betas, e.g. beta_G0.25_L0.75
+simulations:
+  label: beta_G${simulations.cvar.generator.beta}_L${simulations.cvar.buyer.beta}
+
+hydra:
+  # Every value of the first list with every value of the second: 5 x 5 = 25 runs
+  # (v4 grid, 121 runs: 0.0,0.1,0.2,0.3,0.4,0.5,0.6,0.7,0.8,0.9,1.0)
+  sweeper:
+    params:
+      simulations.cvar.generator.beta: 0.0,0.25,0.5,0.75,1.0
+      simulations.cvar.buyer.beta: 0.0,0.25,0.5,0.75,1.0
+  # Code that Hydra calls before the first run and after the last one
+  callbacks:
+    heatmaps:
+      _target_: ppa_baseload_bess.data_ops.data_visualizer.SweepHeatmapCallback
+      sweep_name: beta_grid
+    fan_load:
+      _target_: ppa_baseload_bess.data_ops.data_visualizer.SweepFanCallback
+      sweep_name: beta_grid
+      x: beta_L
+      x_label: Load risk aversion A_L
+      fixed: {beta_G: 0.5}
+    fan_gen:
+      _target_: ppa_baseload_bess.data_ops.data_visualizer.SweepFanCallback
+      sweep_name: beta_grid
+      x: beta_G
+      x_label: Generator risk aversion A_G
+      fixed: {beta_L: 0.5}

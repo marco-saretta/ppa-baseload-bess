@@ -12,6 +12,10 @@ from ..utils.logger import get_logger
 
 log = get_logger(__name__)
 
+BLUE = "#2a78d6"    # generator
+ORANGE = "#eb6834"  # load
+GRAY = "#52514e"    # reference lines
+
 plt.rcParams.update({"figure.figsize": (8, 4), "axes.grid": True, "grid.alpha": 0.3})
 
 RESULTS = Path("results")  # must be the same folder as cfg.paths.results
@@ -148,6 +152,117 @@ class DataVisualizer:
         fig.tight_layout()
         self.save(fig, f"fig14_{case}_{s}_day{day + 1}")
 
-    def save(self, fig, name: str) -> None:
+def save(self, fig, name: str) -> None:
         fig.savefig(self.out_dir / f"{name}.png", dpi=150)
         plt.close(fig)
+
+def plot_beta_heatmaps(S_grid, M_grid, out_path) -> None:
+    """Strike price (top) and volume (bottom) for every pair of risk aversions.
+
+    S_grid, M_grid: tables with beta_G as rows and beta_L as columns; NaN = no solution.
+    """
+    # Blue (low) -> light -> red (high); squares without a solution in grey
+    cmap = plt.get_cmap("RdBu_r").copy()
+    cmap.set_bad("#d3d1c7")
+
+    fig, axes = plt.subplots(2, 1, figsize=(6, 10))
+    panels = [(S_grid, "Strike price S* (EUR/MWh)"), (M_grid, "Contract volume M* (MW)")]
+
+    for ax, (grid, label) in zip(axes, panels):
+        # One colored square per (beta_L, beta_G); masked_invalid makes NaN "bad" -> grey
+        image = ax.imshow(np.ma.masked_invalid(grid.to_numpy()), cmap=cmap, origin="lower")
+        fig.colorbar(image, ax=ax, label=label)
+
+        # The beta values as tick labels; origin="lower" puts beta_G = 0 at the bottom
+        ax.set_xticks(range(len(grid.columns)), grid.columns)
+        ax.set_yticks(range(len(grid.index)), grid.index)
+        ax.set_xlabel("Load risk aversion β_L")
+        ax.set_ylabel("Generator risk aversion β_G")
+        ax.set_title(label, loc="left", fontsize=11)
+        ax.grid(False)  # no grid lines across the squares
+
+    fig.tight_layout()
+    fig.savefig(out_path, dpi=150)
+    plt.close(fig)
+
+
+class SweepHeatmapCallback(Callback):
+    """Hydra calls this before the first and after the last run of a --multirun sweep.
+
+    Registered in config/sweep/beta_grid.yaml under hydra.callbacks.
+    The callback runs in the folder the command was started from (the repo root), so results/ is relative.
+    """
+
+    def __init__(self, sweep_name: str) -> None:
+        self.table_path = Path("results") / f"sweep_{sweep_name}.csv"  # filled by DataExporter.export_sweep_row()
+        self.plot_path = Path("results") / f"{sweep_name}_heatmaps.png"
+
+    def on_multirun_start(self, config, **kwargs) -> None:
+        # Start from an empty table, otherwise rows from an earlier sweep would be mixed in
+        self.table_path.unlink(missing_ok=True)
+
+    def on_multirun_end(self, config, **kwargs) -> None:
+        table = pd.read_csv(self.table_path)
+
+        # From one row per run to two grids: beta_G as rows, beta_L as columns
+        S_grid = table.pivot(index="beta_G", columns="beta_L", values="S")
+        M_grid = table.pivot(index="beta_G", columns="beta_L", values="M")
+
+        plot_beta_heatmaps(S_grid, M_grid, self.plot_path)
+        log.info(f"Saved {self.plot_path}")
+
+
+def plot_earnings_fan(table, x, x_label, out_path) -> None:
+    """Each side's earnings over the scenarios, against one swept parameter.
+
+    Line: median. Dark band: P25-P75. Light band: P5-P95. Dotted: P5, P50, P95 without a contract.
+    table: one row per run (from DataExporter.export_sweep_row), sorted by x.
+    """
+    fig, axes = plt.subplots(2, 1, figsize=(5, 7), sharex=True)
+    panels = [(axes[0], "G", BLUE, "Generator earnings (MEUR)"), (axes[1], "L", ORANGE, "Load earnings (MEUR)")]
+
+    for ax, side, color, ylabel in panels:
+        ax.fill_between(table[x], table[f"{side}_p5"], table[f"{side}_p95"], color=color, alpha=0.2,
+                        linewidth=0, label="P5–P95", zorder=2)
+        ax.fill_between(table[x], table[f"{side}_p25"], table[f"{side}_p75"], color=color, alpha=0.45,
+                        linewidth=0, label="P25–P75", zorder=3)
+        ax.plot(table[x], table[f"{side}_p50"], color=color, linewidth=2, label="median", zorder=4)
+
+        # Without a contract: the same in every run, so the first row is enough
+        for q in [5, 50, 95]:
+            ax.axhline(table[f"{side}_nc_p{q}"].iloc[0], color=GRAY, linestyle=":", linewidth=1, zorder=1,
+                       label="no contract (P5, P50, P95)" if q == 5 else None)
+        ax.set_ylabel(ylabel)
+        ax.legend(frameon=False, loc="best", fontsize=8)
+
+    axes[0].set_title("Baseload", fontsize=11)
+    axes[1].set_xlabel(x_label)
+    fig.tight_layout()
+    fig.savefig(out_path, dpi=150)
+    plt.close(fig)
+
+
+class SweepFanCallback(Callback):
+    """Hydra calls this before the first and after the last run of a sweep.
+
+    Draws results/<sweep_name>_earnings_vs_<x>.png from results/sweep_<sweep_name>.csv.
+    fixed: keep only the runs with these values, e.g. {"beta_G": 0.5} selects one row of the beta grid.
+    The callback runs in the folder the command was started from (the repo root), so results/ is relative.
+    """
+
+    def __init__(self, sweep_name: str, x: str, x_label: str, fixed=None) -> None:
+        self.x = x  # column of the sweep table on the horizontal axis, e.g. "beta_L"
+        self.x_label = x_label
+        self.fixed = dict(fixed or {})  # e.g. {"beta_G": 0.5}
+        self.table_path = Path("results") / f"sweep_{sweep_name}.csv"  # filled by DataExporter.export_sweep_row()
+        self.plot_path = Path("results") / f"{sweep_name}_earnings_vs_{x}.png"
+
+    def on_multirun_start(self, config, **kwargs) -> None:
+        self.table_path.unlink(missing_ok=True)  # start from an empty table
+
+    def on_multirun_end(self, config, **kwargs) -> None:
+        table = pd.read_csv(self.table_path)
+        for column, value in self.fixed.items():  # keep one slice of the grid
+            table = table[np.isclose(table[column], value)]
+        plot_earnings_fan(table.sort_values(self.x), self.x, self.x_label, self.plot_path)
+        log.info(f"Saved {self.plot_path}")

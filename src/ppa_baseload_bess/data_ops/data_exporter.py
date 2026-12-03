@@ -60,6 +60,7 @@ class DataExporter:
         self.export_timeseries()
         self.export_battery()
         self.export_iis()
+        self.export_sweep_row()
         log.info(f"Exported results to {self.out_dir}")
 
     def set_paths(self) -> None:
@@ -198,6 +199,65 @@ class DataExporter:
         if self.model.m.Status == GRB.INFEASIBLE:
             self.model.m.write(str(self.out_dir / "model.ilp"))
             log.info(f"IIS written to {self.out_dir / 'model.ilp'}")
+
+    def earnings_percentiles(self) -> dict:
+        """Distribution of each side's earnings over the scenarios, MEUR (for the fan charts).
+
+        G_p5 ... G_p95        generator earnings with the contract (PV + CfD + battery)   (NaN without a solution)
+        G_nc_p5 ... G_nc_p95  generator earnings without the contract: PV at spot + battery alone, as in D(G)
+        L_...                 the same for the load (negative: its cost)
+        The scenarios are equally likely, so plain percentiles are the probability-weighted ones.
+        """
+        quantiles = [5, 25, 50, 75, 95]
+        sides = {
+            "G": (self.model.rev_G + self.model.rev_B_nc, "profit_G"),  # (no-contract profit, solved column)
+            "L": (self.model.cost_L, "profit_L"),
+        }
+        out = {}
+        for side, (no_contract, column) in sides.items():
+            without = np.percentile(no_contract, quantiles) / 1e6  # EUR -> MEUR
+            if self.has_solution:
+                with_contract = np.percentile(self.per_scenario[column].to_numpy(), quantiles) / 1e6
+            else:
+                with_contract = [np.nan] * len(quantiles)
+            for q, w, nc in zip(quantiles, with_contract, without):
+                out[f"{side}_p{q}"] = w
+                out[f"{side}_nc_p{q}"] = nc
+        return out
+
+    def export_sweep_row(self) -> None:
+        """Add this run as one row to results/sweep_<name>.csv (sweep runs only).
+
+        Every run writes the same columns (NaN without a solution), so solved and unsolved
+        runs line up under the header written by the first run.
+        """
+        if "sweep_name" not in self.cfg:
+            return  # a normal run, not part of a sweep
+        model, solved = self.model, self.has_solution
+
+        def get(name):
+            return float(self.scalars[name]) if solved else np.nan
+
+        row = {
+            "status": STATUS_NAMES.get(model.m.Status, "OTHER"),
+            "beta_G": model.beta_G,
+            "beta_L": model.beta_L,
+            "alpha_G": model.alpha_G,
+            "alpha_L": model.alpha_L,
+            "tau": model.data.tau,
+            "theta": model.theta,
+            "E_max": model.E_max,
+            "S": get("S"),
+            "M": get("M"),
+            "w_G": get("w_G"),
+            "w_L": get("w_L"),
+        }
+        row["W"] = row["w_G"] + row["w_L"]
+        row.update(self.earnings_percentiles())
+
+        # Hydra's default launcher runs the jobs one after the other, so appending is safe
+        path = Path(self.cfg.paths.results) / f"sweep_{self.cfg.sweep_name}.csv"
+        pd.DataFrame([row]).to_csv(path, mode="a", header=not path.exists(), index=False)
 
     @staticmethod
     def scenario_names(indices) -> pd.Index:
