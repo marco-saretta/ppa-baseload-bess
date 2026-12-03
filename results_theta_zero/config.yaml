@@ -1,0 +1,45 @@
+paths:
+  root: C:\Users\vtato\github\ppa-baseload-bess
+  log: C:\Users\vtato\github\ppa-baseload-bess/logs
+  data: C:\Users\vtato\github\ppa-baseload-bess/data
+  results: C:\Users\vtato\github\ppa-baseload-bess/results
+data:
+  preprocessor:
+    energinet_api_url: https://api.energidataservice.dk/dataset
+    start: 2025-01-01T00:00
+    end: 2026-09-17T00:00
+    timestep: 15min
+    dk1_regions:
+    - Region Midtjylland
+    - Region Nordjylland
+    - Region Syddanmark
+simulations:
+  label: default
+  scenarios:
+    n_scenarios: 10
+    horizon_days: 7
+    seed: 42
+  generator:
+    solar_mw: 50
+  buyer:
+    load_mw: 20
+  contract:
+    strike_lower: 0
+    strike_upper: 200
+    M_lower: 0
+    M_upper: 100
+    tau: 0.5
+    target: 0
+  cvar:
+    generator:
+      alpha: 0.95
+      beta: 0.5
+    buyer:
+      alpha: 0.95
+      beta: 0.5
+  bess:
+    size: 10
+    c_rate: 0.5
+    eta_cha: 0.95
+    eta_dis: 0.98
+    SOC_start: 0.5

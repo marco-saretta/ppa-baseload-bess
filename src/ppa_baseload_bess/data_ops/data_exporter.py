@@ -21,7 +21,7 @@ STATUS_NAMES = {
 }
 
 # (T, S) battery variables, written as matrices in the same layout as spot_prices.csv
-BATTERY_VARS = ["P_cha", "P_dis", "SOC"]
+BATTERY_VARS = ["P_cha", "P_dis", "SOC", "P_curt"]
 
 
 class DataExporter:
@@ -60,7 +60,6 @@ class DataExporter:
         self.export_timeseries()
         self.export_battery()
         self.export_iis()
-        self.export_sweep_row()
         log.info(f"Exported results to {self.out_dir}")
 
     def set_paths(self) -> None:
@@ -138,12 +137,21 @@ class DataExporter:
         )
         if self.has_solution:
             df = df.join(self.per_scenario)
-            df["gain_G"] = df["profit_G"] - df["profit_G_no_contract"]
-            df["gain_L"] = df["profit_L"] - df["profit_L_no_contract"]
+            df["gain_G"] = df["profit_G"] - np.asarray(model.rev_G)  # what the contract pays or costs G that week
+            df["gain_L"] = df["profit_L"] - df["profit_L_no_contract"]  # L = −gain_G
             if "profit_G_bess" in df:
-                df["gain_G_bess"] = df["profit_G_bess"] - df["profit_G_no_contract"]
+                df["gain_G_bess"] = (
+                    df["profit_G_bess"] - df["profit_G_no_contract"]
+                )  # what the contract pays or costs G + BESS that week
         df.index.name = "scenario"
         df.to_csv(self.out_dir / "scenarios.csv")
+
+        v = model.v
+        M = float(v.M.X)
+        g = model.P_G - v.P_curt.X - v.bess_p_cha.X + v.bess_p_dis.X  # g(t, ω)
+        pv_only = model.P_G - v.P_curt.X  # PV after curtailment
+        df["matched_share"] = model.dt * np.minimum(g, M).sum(axis=0) / (M * model.H)  # σ(ω)
+        df["matched_share_pv"] = model.dt * np.minimum(pv_only, M).sum(axis=0) / (M * model.H)  # σᴾⱽ(ω)
 
     def export_timeseries(self) -> None:
         self.write_matrix("spot_prices", self.model.spot)
@@ -156,21 +164,25 @@ class DataExporter:
         if not self.has_solution or "SOC" not in self.matrices:
             return
         for name in BATTERY_VARS:
-            self.write_matrix(name, self.matrices[name])
+            if name in self.matrices:
+                self.write_matrix(name, self.matrices[name])
 
         dt = self.model.dt
         spot = np.asarray(self.model.spot)
         cha, dis = self.matrices["P_cha"], self.matrices["P_dis"]
+        curt = self.matrices.get("P_curt", np.zeros_like(cha))  # 0 before Step 3
         E_max = self.model.data.bess_size
-        both = (cha > 1e-6) & (dis > 1e-6)
+        both = (cha > 1e-6) & (dis > 1e-6)  # charging and discharging in the same step
 
         summary = pd.DataFrame(index=self.scenario_names(np.arange(self.model.S)))
-        summary["battery_revenue"] = dt * (spot * (dis - cha)).sum(axis=0)  # EUR per week
+        summary["battery_revenue"] = dt * (spot * (dis - cha - curt)).sum(axis=0)  # EUR per week
         summary["energy_charged_MWh"] = dt * cha.sum(axis=0)
         summary["energy_discharged_MWh"] = dt * dis.sum(axis=0)
+        summary["energy_curtailed_MWh"] = dt * curt.sum(axis=0)
         summary["full_cycles"] = summary["energy_discharged_MWh"] / E_max if E_max > 0 else 0.0
-        summary["simultaneous_steps"] = ((cha > 1e-6) & (dis > 1e-6)).sum(axis=0)  # should be ~0
-        summary["simultaneous_steps_price_le_0"] = (both & (spot <= 0)).sum(axis=0)  # should equal simultaneous_steps
+        summary["simultaneous_steps"] = both.sum(axis=0)  # should be ~0 after Step 3
+        summary["simultaneous_steps_price_le_0"] = (both & (spot <= 0)).sum(axis=0)
+        summary["simultaneous_MWh_price_gt_0"] = dt * (np.minimum(cha, dis) * (both & (spot > 0))).sum(axis=0)
         summary.index.name = "scenario"
         summary.to_csv(self.out_dir / "battery.csv")
 
@@ -186,28 +198,6 @@ class DataExporter:
         if self.model.m.Status == GRB.INFEASIBLE:
             self.model.m.write(str(self.out_dir / "model.ilp"))
             log.info(f"IIS written to {self.out_dir / 'model.ilp'}")
-
-    def export_sweep_row(self) -> None:
-        """When the run is part of a sweep (cfg.sweep_name is set), append one row to
-        results/<sweep_name>.csv. Infeasible runs get NaN, so they still show up."""
-        sweep_name = self.cfg.get("sweep_name")
-        if sweep_name is None:
-            return
-        row = {
-            "label": self.cfg.simulations.label,
-            "bess_size": self.cfg.simulations.bess.size,
-            "target": OmegaConf.select(self.cfg, "simulations.target", default=0.0),
-            "status": STATUS_NAMES.get(self.model.m.Status, "OTHER"),
-            "E_battery_revenue": np.nan,  # EUR per week
-        }
-        for name in ["S", "M", "w_G", "w_L"]:
-            row[name] = self.scalars.get(name, np.nan) if self.has_solution else np.nan
-        if self.has_solution and "profit_G_bess" in self.per_scenario:
-            battery = (self.per_scenario["profit_G_bess"] - self.per_scenario["profit_G"]).to_numpy()
-            row["E_battery_revenue"] = float(self.model.p @ battery)
-
-        path = Path(self.cfg.paths.results) / f"{sweep_name}.csv"
-        pd.DataFrame([row]).to_csv(path, mode="a", header=not path.exists(), index=False)
 
     @staticmethod
     def scenario_names(indices) -> pd.Index:

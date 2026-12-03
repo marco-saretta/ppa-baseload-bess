@@ -47,6 +47,8 @@ class DataLoader:
         tau             bargaining power of the generator, 0..1
         alpha_G, beta_G CVaR confidence level and risk aversion of the generator, 0..1
         alpha_L, beta_L CVaR confidence level and risk aversion of the buyer, 0..1
+        target
+        bigM
     """
 
     def __init__(self, cfg) -> None:
@@ -157,5 +159,6 @@ class DataLoader:
         self.bess_eta_cha = sim_cfg.bess.eta_cha
         self.bess_eta_dis = sim_cfg.bess.eta_dis
         self.bess_SOC_start = sim_cfg.bess.SOC_start
+        self.bigM = sim_cfg.contract.bigM
         
 

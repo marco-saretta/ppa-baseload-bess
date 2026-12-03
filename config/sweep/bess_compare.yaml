@@ -7,7 +7,7 @@ simulations:
 hydra:
   sweeper:
     params:
-      simulations.bess.size: 0,4          # 0 = no battery; replace 4 with your size
+      simulations.bess.size: 0,10         
   callbacks:
     plot:
       _target_: ppa_baseload_bess.data_ops.data_visualizer.SweepCallback
