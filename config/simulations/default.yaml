@@ -46,7 +46,7 @@ contract:
 
   # Sufficiency target theta, 0..1: share of the contracted energy M*H that must be covered
   # in every scenario by own PV or stored PV in the same time step. 0 = no target.
-  target: 0.2
+  target: 0
 
 # --- CVaR ---------------------------------------------------------------------
 
