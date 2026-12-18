@@ -12,6 +12,6 @@ hydra:
     plot:
       _target_: ppa_baseload_bess.data_ops.data_visualizer.SweepCallback
       sweep_name: target
-      x: target
+      x: theta
       x_label: Sufficiency target θ [-]
       kind: line

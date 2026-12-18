@@ -1,10 +1,11 @@
 import logging
+from pathlib import Path
 from types import SimpleNamespace
 
 import gurobipy as gp
 import numpy as np
 from gurobipy import GRB, nlfunc
-from omegaconf import DictConfig
+from omegaconf import DictConfig, OmegaConf
 
 from .utils.risk import risk_adjusted
 
@@ -30,16 +31,19 @@ class Model:
         self.add_objective()
 
     def setup_gurobi_model(self):
-        """Initialise the Gurobi model with solver parameters and the variable namespace."""
-        self.m = gp.Model("ppa_baseload_bess")
-        self.m.Params.NonConvex = 2  # Allow bilinear terms (S×M, gamma×S)
-        self.m.Params.FeasibilityTol = 1e-6  # Constraint violation tolerance
-        self.m.Params.MIPGap = (
-            1e-6  # Stop only when within 1e-5 % of optimal: the battery's value is tiny next to the objective
-        )
-        self.m.Params.OutputFlag = 1  
-        self.m.Params.TimeLimit = 420  # Hard stop at 7 minutes
+        """Initialise the Gurobi model with the solver parameters of config/solver/ and the variable namespace."""
+        # Gurobi parameters from config/solver/<name>.yaml, all at once through the environment.
+        # write_mps is not a Gurobi parameter: solve() uses it.
+        params = OmegaConf.to_container(self.cfg.solver, resolve=True)
+        self.write_mps = params.pop("write_mps", False)
+        self.env = gp.Env(params=params)  # shared with the no-contract model in battery_only_revenue()
+        self.m = gp.Model("ppa_baseload_bess", env=self.env)
+
+        # Settings the model needs whatever the config says
+        self.m.Params.NonConvex = 2  # Allow the bilinear term S×M
+        self.m.Params.OutputFlag = 1
         self.m.Params.DualReductions = 0  # Report INFEASIBLE or UNBOUNDED, not the ambiguous INF_OR_UNBD
+        self.m.Params.LogFile = str(Path(self.cfg.paths.run) / "gurobi.log")  # presolve and branch-and-bound
 
         logger.info("Initialized Gurobi model %r", self.m.ModelName)
 
@@ -76,9 +80,8 @@ class Model:
 
     def battery_only_revenue(self) -> np.ndarray:
         """R⁰(ω), used in d_G: maximum battery revenue per scenario, pure spot arbitrage, shape (S,)."""
-        m = gp.Model("bess_no_contract")
-        m.Params.OutputFlag = 0
-        m.Params.MIPGap = 1e-6  # the battery set has binaries (B6), so this is a MILP
+        m = gp.Model("bess_no_contract", env=self.env)  # same solver parameters as the contract model
+        m.Params.OutputFlag = 0  # the battery set has binaries (B6), so this is a MILP
         e, p_c, p_d, c = self.add_battery(m)
         spot = np.asarray(self.spot)
         m.setObjective(self.dt * (spot * (p_d - p_c - c)).sum(), GRB.MAXIMIZE)
@@ -223,6 +226,9 @@ class Model:
         logger.info("End adding objective")
 
     def solve(self):
+        if self.write_mps:  # config/solver: write_mps: true
+            self.m.write(str(Path(self.cfg.paths.run) / "model.mps.bz2"))
+
         logger.info("Solving the model...")
         self.m.optimize()
 

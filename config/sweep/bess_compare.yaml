@@ -12,6 +12,6 @@ hydra:
     plot:
       _target_: ppa_baseload_bess.data_ops.data_visualizer.SweepCallback
       sweep_name: bess_compare
-      x: bess_size
+      x: E_max
       x_label: Battery size [MWh]
       kind: bar

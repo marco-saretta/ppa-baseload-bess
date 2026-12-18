@@ -5,6 +5,6 @@ NumericFocus: 0          # Gurobi default 0     (range 0 to 3), 0 automatic, 3 m
 FeasibilityTol: 1e-6     # Gurobi default 1e-6  (range 1e-9 to 1e-2), primal feasibility tolerance
 OptimalityTol: 1e-6      # Gurobi default 1e-6  (range 1e-9 to 1e-2), dual feasibility tolerance
 Cuts: -1                 # Gurobi default -1    (range -1 to 3), -1 automatic, 0 no cuts, 3 very aggressive
-Presolve: 0              # Gurobi default -1    (range -1 to 2), -1 automatic, 0 off, 2 aggressive
+Presolve: 1              # Gurobi default -1    (range -1 to 2), -1 automatic, 0 off, 2 aggressive
 TimeLimit: .inf          # Gurobi default inf   (seconds), the exporter keeps the best solution found
 write_mps: false         # not a Gurobi parameter. true: write the model to <run dir>/model.mps.bz2 before solving

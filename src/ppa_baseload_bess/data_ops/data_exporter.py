@@ -1,10 +1,8 @@
-import shutil
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 from gurobipy import GRB
-from omegaconf import OmegaConf
 
 from ..utils.logger import get_logger
 
@@ -26,7 +24,7 @@ BATTERY_VARS = ["P_cha", "P_dis", "SOC", "P_curt"]
 
 class DataExporter:
     """Write the results of a model run to results/<label>/:
-    config.yaml       the settings the run used
+    .hydra/           the settings the run used (written by Hydra)
     results.csv       solver status, solve time and objective
     variables.csv     value of every scalar decision variable            (only if solved)
     scenarios.csv     one row per scenario: probability, profit of each side without the
@@ -53,7 +51,6 @@ class DataExporter:
     def run(self) -> None:
         self.set_paths()
         self.read_variables()
-        self.export_config()
         self.export_results()
         self.export_variables()
         self.export_scenarios()
@@ -64,9 +61,7 @@ class DataExporter:
         log.info(f"Exported results to {self.out_dir}")
 
     def set_paths(self) -> None:
-        self.out_dir = Path(self.cfg.paths.results) / self.cfg.simulations.label
-        shutil.rmtree(self.out_dir, ignore_errors=True)  # remove the files of an earlier run
-        self.out_dir.mkdir(parents=True)
+        self.out_dir = Path(self.cfg.paths.run)  # Hydra's output folder: new for every run, made by Hydra
 
     def read_variables(self) -> None:
         """Split the solution by index: scalars ("S"), per scenario ("profit_G[3]")
@@ -97,8 +92,6 @@ class DataExporter:
             matrix[group["i"].astype(int), group["j"].astype(int)] = group["value"]
             self.matrices[name] = matrix
 
-    def export_config(self) -> None:
-        (self.out_dir / "config.yaml").write_text(OmegaConf.to_yaml(self.cfg, resolve=True))
 
     def export_results(self) -> None:
         m = self.model.m
@@ -256,7 +249,7 @@ class DataExporter:
         row.update(self.earnings_percentiles())
 
         # Hydra's default launcher runs the jobs one after the other, so appending is safe
-        path = Path(self.cfg.paths.results) / f"sweep_{self.cfg.sweep_name}.csv"
+        path = Path(self.cfg.paths.sweep) / f"sweep_{self.cfg.sweep_name}.csv"  # multirun/<date>/<time>/
         pd.DataFrame([row]).to_csv(path, mode="a", header=not path.exists(), index=False)
 
     @staticmethod

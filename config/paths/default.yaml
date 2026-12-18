@@ -1,10 +1,13 @@
 # @package paths
 
 root: "${hydra:runtime.cwd}"
-log:  "${paths.root}/logs"
 
 # Input data - Downloaded and preprocessed by DataPreprocessor
 data: "${paths.root}/data"
 
-# Model results - Written by DataExporter, one subdirectory per simulation: {results}/{label}/
-results: "${paths.root}/results"
+# One run: Hydra's output folder, outputs/<date>/<time>/ (or multirun/<date>/<time>/<job>/ in a sweep).
+# Results (CSV), figures, run.log, gurobi.log and .hydra/ (composed config, overrides) all go here.
+run: "${hydra:runtime.output_dir}"
+
+# A sweep: multirun/<date>/<time>/, where the sweep table sweep_<name>.csv and the sweep plots go
+sweep: "${hydra:sweep.dir}"

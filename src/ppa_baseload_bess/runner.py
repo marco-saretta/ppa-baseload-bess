@@ -9,7 +9,7 @@ log = logger.get_logger(__name__)
 
 class Runner:
     def __init__(self, cfg: DictConfig) -> None:
-        logger.setup_logging(log_dir=cfg.paths.log)
+        logger.setup_logging(log_dir=cfg.paths.run)
 
         self.cfg = cfg
         self.data = None
