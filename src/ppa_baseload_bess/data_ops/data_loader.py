@@ -1,18 +1,17 @@
+import logging
 from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
 
-from ..utils.logger import get_logger
-
-log = get_logger(__name__)
+log = logging.getLogger(__name__)
 
 
 class DataLoader:
     """Load the scenarios written by DataPreprocessor and hand them to the model.
 
-    Input: data/scenarios/<label>/, one CSV per series:
+    Input: data/scenarios/n<scenarios>_d<days>_seed<seed>/, one CSV per series:
         spot_prices.csv          EUR/MWh
         solar_data.csv           MW (average over each time step)
         onshore_wind_data.csv    MW
@@ -63,16 +62,15 @@ class DataLoader:
         self.set_parameters()
 
         log.info(
-            f"Loaded {len(self.series_names)} series, {self.n_timesteps} time steps, "
-            f"{self.n_scenarios} scenarios from {self.scenario_dir}"
+            "Loaded %d series, %d time steps, %d scenarios from %s",
+            len(self.series_names), self.n_timesteps, self.n_scenarios, self.scenario_dir,
         )
 
     def set_paths(self) -> None:
         """Store where the scenarios are and which series to load."""
 
         self.data_dir = Path(self.cfg.paths.data)
-        self.scenario_dir = self.data_dir / "scenarios" / self.cfg.simulations.label
-        self.scenario_dir.mkdir(parents=True, exist_ok=True)
+        self.scenario_dir = Path(self.cfg.paths.scenarios)  # n<scenarios>_d<days>_seed<seed>, written by DataPreprocessor
 
         # CSV name -> attribute name on the loader
         self.series_names = {
@@ -89,7 +87,7 @@ class DataLoader:
         self.frames = {
             name: pd.read_csv(self.scenario_dir / f"{name}.csv", index_col="t") for name in self.series_names
         }
-        log.info(f"Read {len(self.frames)} series from {self.scenario_dir}")
+        log.info("Read %d series from %s", len(self.frames), self.scenario_dir)
 
     def check_scenarios(self) -> None:
         """Make sure the files fit together before stacking them."""
@@ -120,7 +118,7 @@ class DataLoader:
             )
         if not ref.index.equals(pd.RangeIndex(T)):
             raise ValueError(f"The time index must run 0..{T - 1}")
-        log.info(f"Scenario files are consistent: T={T} time steps, S={S} scenarios")
+        log.info("Scenario files are consistent: T=%d time steps, S=%d scenarios", T, S)
 
     def build_arrays(self) -> None:
         """Store each series as an array of shape (T, S) in self.sc, under its attribute name."""

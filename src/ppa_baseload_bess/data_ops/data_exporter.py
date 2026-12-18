@@ -1,12 +1,13 @@
+import json
+import logging
 from pathlib import Path
 
+import gurobipy as gp
 import numpy as np
 import pandas as pd
 from gurobipy import GRB
 
-from ..utils.logger import get_logger
-
-log = get_logger(__name__)
+log = logging.getLogger(__name__)
 
 # Gurobi status code -> name, for the statuses this model can end with
 STATUS_NAMES = {
@@ -18,29 +19,48 @@ STATUS_NAMES = {
     GRB.SUBOPTIMAL: "SUBOPTIMAL",
 }
 
-# (T, S) battery variables, written as matrices in the same layout as spot_prices.csv
-BATTERY_VARS = ["P_cha", "P_dis", "SOC", "P_curt"]
+# Gurobi variable name -> name in the output files; every other variable is only lowercased.
+# Suffix _g: the generator (PV + battery), _l: the load (buyer).
+NAMES = {
+    "S": "strike_price",  # EUR/MWh
+    "M": "baseload_volume",  # MW
+    "u_G": "utility_g",  # mean-CVaR utility with the contract, EUR
+    "u_L": "utility_l",
+    "w_G": "gain_g",  # utility gain over no contract, EUR: the Nash bargaining terms
+    "w_L": "gain_l",
+    "log_w_G": "log_gain_g",
+    "log_w_L": "log_gain_l",
+    "VaR_G": "value_at_risk_g",  # EUR
+    "VaR_L": "value_at_risk_l",
+    "VaR_aux_G": "shortfall_below_var_g",  # per scenario, EUR, used for the CVaR
+    "VaR_aux_L": "shortfall_below_var_l",
+    "P_cha": "bess_charge",  # MW, from own PV
+    "P_dis": "bess_discharge",  # MW, to the grid
+    "SOC": "bess_soc",  # state of charge, MWh
+    "binary_var": "bess_discharge_mode",  # 1: may discharge, 0: may charge
+    "P_curt": "pv_curtailed",  # MW
+    "q": "matched_power",  # MW of own energy counted towards the sufficiency target
+}
 
 
 class DataExporter:
-    """Write the results of a model run to results/<label>/:
+    """Write the results of a model run to Hydra's output folder (outputs/<date>/<time>/):
     .hydra/           the settings the run used (written by Hydra)
-    results.csv       solver status, solve time and objective
-    variables.csv     value of every scalar decision variable            (only if solved)
-    scenarios.csv     one row per scenario: probability, profit of each side without the
-                      contract, every variable indexed by scenario and
-                      the gain over no contract                          (variables only if solved)
-    spot_prices.csv   model inputs as matrices, index t and one column per scenario s0, s1, ...,
-    P_G.csv           the same layout as the input files in data/scenarios/<label>/
-    P_L.csv
-    P_cha.csv         battery charge and discharge [MW], state of charge [MWh],
-    P_dis.csv         same layout                                        (only if solved)
-    SOC.csv
-    battery.csv       one row per scenario: battery revenue, energy, cycles (only if solved)
+    main.log          the run's log, Gurobi's output included (Hydra)
+    solver_status.json   status, solve time, objective, best bound, gap, nodes
+    scalar_results.json  every scalar variable: strike_price, baseload_volume, gain_g, ...  (only if solved)
+    scenarios.csv     one row per scenario: probability, profits without the contract and,
+                      if solved, every per-scenario variable, the gain and the matched share
+    spot_prices.csv   inputs as matrices: index t, one column per scenario s0, s1, ...,
+    pv_power.csv      as in data/scenarios/n<scenarios>_d<days>_seed<seed>/  [EUR/MWh, MW]
+    load_power.csv
+    <variable>.csv    every (t, scenario) variable, same layout (only if solved): bess_charge,
+                      bess_discharge, bess_soc, bess_discharge_mode, pv_curtailed, matched_power
+    bess_summary.csv  one row per scenario: battery revenue, energy, cycles  (only if solved)
     model.ilp         the conflicting constraints (IIS)                  (only if infeasible)
-    results/<sweep_name>.csv   one row appended per run                  (only in a sweep)
+    multirun/<date>/<time>/sweep_<sweep_name>.csv   one row appended per run  (only in a sweep)
 
-    The folder is emptied first, so it always describes a single run.
+    Hydra makes a new folder for every run, so it always describes a single run.
     """
 
     def __init__(self, cfg, model) -> None:
@@ -51,21 +71,21 @@ class DataExporter:
     def run(self) -> None:
         self.set_paths()
         self.read_variables()
-        self.export_results()
-        self.export_variables()
+        self.export_solver_status()
+        self.export_scalar_results()
         self.export_scenarios()
         self.export_timeseries()
         self.export_battery()
         self.export_iis()
         self.export_sweep_row()
-        log.info(f"Exported results to {self.out_dir}")
+        log.info("Exported results to %s", self.out_dir)
 
     def set_paths(self) -> None:
         self.out_dir = Path(self.cfg.paths.run)  # Hydra's output folder: new for every run, made by Hydra
 
     def read_variables(self) -> None:
         """Split the solution by index: scalars ("S"), per scenario ("profit_G[3]")
-        and per time step and scenario ("SOC[12,3]")."""
+        and per time step and scenario ("SOC[12,3]"), named as in NAMES."""
         if not self.has_solution:
             return
         m = self.model.m
@@ -73,6 +93,7 @@ class DataExporter:
         parts = pd.Series(m.getAttr("VarName", all_vars)).str.extract(
             r"^(?P<variable>\w+)(?:\[(?P<i>\d+)(?:,(?P<j>\d+))?\])?$"
         )
+        parts["variable"] = parts["variable"].replace(NAMES).str.lower()  # names in the output files
         parts["value"] = m.getAttr("X", all_vars)
         is_scalar = parts["i"].isna()
         is_matrix = parts["j"].notna()
@@ -85,7 +106,7 @@ class DataExporter:
         self.per_scenario = per_scenario.pivot(index="i", columns="variable", values="value")
         self.per_scenario.index = self.scenario_names(self.per_scenario.index)
 
-        # One (T, S) matrix per variable: self.matrices["SOC"][t, s]
+        # One (T, S) matrix per variable: self.matrices["bess_soc"][t, s]
         self.matrices = {}
         for name, group in parts[is_matrix].groupby("variable"):
             matrix = np.full((self.model.T, self.model.S), np.nan)
@@ -93,26 +114,35 @@ class DataExporter:
             self.matrices[name] = matrix
 
 
-    def export_results(self) -> None:
+    def export_solver_status(self) -> None:
+        """solver_status.json: how the solve ended.
+        best_bound and mip_gap show how far the solver got: check them before trusting the objective."""
         m = self.model.m
-        results = pd.Series(
-            {
-                "status": m.Status,
-                "status_name": STATUS_NAMES.get(m.Status, "OTHER"),
-                "solve_time_s": m.Runtime,
-                "objective": m.ObjVal if self.has_solution else np.nan,
-            },
-            name="value",
-        )
-        results.index.name = "key"
-        results.to_csv(self.out_dir / "results.csv")
+
+        def attr(name):
+            """A Gurobi model attribute as a float, or None when Gurobi has no value for it."""
+            try:
+                return float(m.getAttr(name))
+            except (gp.GurobiError, AttributeError):
+                return None
+
+        status = {
+            "status": int(m.Status),
+            "status_name": STATUS_NAMES.get(m.Status, "OTHER"),
+            "solve_time_s": m.Runtime,
+            "objective": attr("ObjVal") if self.has_solution else None,
+            "best_bound": attr("ObjBound"),
+            "mip_gap": attr("MIPGap") if self.has_solution else None,
+            "node_count": attr("NodeCount"),
+        }
+        (self.out_dir / "solver_status.json").write_text(json.dumps(status, indent=2))
 
         if not self.has_solution:
-            log.warning(f"No solution to export (Gurobi status {results['status_name']})")
+            log.warning("No solution to export (Gurobi status %s)", status["status_name"])
 
-    def export_variables(self) -> None:
+    def export_scalar_results(self) -> None:
         if self.has_solution:
-            self.scalars.to_csv(self.out_dir / "variables.csv")
+            (self.out_dir / "scalar_results.json").write_text(json.dumps(self.scalars.to_dict(), indent=2))
 
     def export_scenarios(self) -> None:
         """Per-scenario profits in EUR. Without the contract they are data, so always available;
@@ -123,62 +153,60 @@ class DataExporter:
         df = pd.DataFrame(
             {
                 "probability": model.p,
-                "battery_revenue_no_contract": rev_B_nc,
-                "profit_G_no_contract": np.asarray(model.rev_G) + rev_B_nc,
-                "profit_L_no_contract": model.cost_L,
+                "bess_revenue_no_contract": rev_B_nc,
+                "profit_g_no_contract": np.asarray(model.rev_G) + rev_B_nc,
+                "profit_l_no_contract": model.cost_L,
             },
             index=self.scenario_names(np.arange(model.S)),
         )
         if self.has_solution:
             df = df.join(self.per_scenario)
-            df["gain_G"] = df["profit_G"] - np.asarray(model.rev_G)  # what the contract pays or costs G that week
-            df["gain_L"] = df["profit_L"] - df["profit_L_no_contract"]  # L = −gain_G
-            if "profit_G_bess" in df:
-                df["gain_G_bess"] = (
-                    df["profit_G_bess"] - df["profit_G_no_contract"]
-                )  # what the contract pays or costs G + BESS that week
+            # What the contract adds to each side's profit that week (battery included for G)
+            df["gain_g"] = df["profit_g"] - df["profit_g_no_contract"]
+            df["gain_l"] = df["profit_l"] - df["profit_l_no_contract"]
+
+            # Matched share of the contracted energy M·H in each scenario (the target asks for >= theta)
+            v = model.v
+            M = float(v.M.X)
+            g = model.P_G - v.P_curt.X - v.bess_p_cha.X + v.bess_p_dis.X  # g(t, ω)
+            pv_only = model.P_G - v.P_curt.X  # PV after curtailment
+            df["matched_share"] = model.dt * np.minimum(g, M).sum(axis=0) / (M * model.H)  # σ(ω)
+            df["matched_share_pv"] = model.dt * np.minimum(pv_only, M).sum(axis=0) / (M * model.H)  # σᴾⱽ(ω)
         df.index.name = "scenario"
         df.to_csv(self.out_dir / "scenarios.csv")
 
-        v = model.v
-        M = float(v.M.X)
-        g = model.P_G - v.P_curt.X - v.bess_p_cha.X + v.bess_p_dis.X  # g(t, ω)
-        pv_only = model.P_G - v.P_curt.X  # PV after curtailment
-        df["matched_share"] = model.dt * np.minimum(g, M).sum(axis=0) / (M * model.H)  # σ(ω)
-        df["matched_share_pv"] = model.dt * np.minimum(pv_only, M).sum(axis=0) / (M * model.H)  # σᴾⱽ(ω)
-
     def export_timeseries(self) -> None:
+        """Inputs, and every (T, S) variable if solved, one matrix per file."""
         self.write_matrix("spot_prices", self.model.spot)
-        self.write_matrix("P_G", self.model.P_G)
-        self.write_matrix("P_L", self.model.P_L)
+        self.write_matrix("pv_power", self.model.P_G)
+        self.write_matrix("load_power", self.model.P_L)
+        if self.has_solution:
+            for name, matrix in self.matrices.items():
+                self.write_matrix(name, matrix)
 
     def export_battery(self) -> None:
-        """Battery operation as (T, S) matrices and battery.csv with one row per scenario.
-        Skipped without a solution or a battery."""
-        if not self.has_solution or "SOC" not in self.matrices:
+        """bess_summary.csv, one row per scenario. Skipped without a solution or a battery."""
+        if not self.has_solution or "bess_soc" not in self.matrices:
             return
-        for name in BATTERY_VARS:
-            if name in self.matrices:
-                self.write_matrix(name, self.matrices[name])
 
         dt = self.model.dt
         spot = np.asarray(self.model.spot)
-        cha, dis = self.matrices["P_cha"], self.matrices["P_dis"]
-        curt = self.matrices.get("P_curt", np.zeros_like(cha))  # 0 before Step 3
+        cha, dis = self.matrices["bess_charge"], self.matrices["bess_discharge"]
+        curt = self.matrices.get("pv_curtailed", np.zeros_like(cha))
         E_max = self.model.data.bess_size
         both = (cha > 1e-6) & (dis > 1e-6)  # charging and discharging in the same step
 
         summary = pd.DataFrame(index=self.scenario_names(np.arange(self.model.S)))
-        summary["battery_revenue"] = dt * (spot * (dis - cha - curt)).sum(axis=0)  # EUR per week
-        summary["energy_charged_MWh"] = dt * cha.sum(axis=0)
-        summary["energy_discharged_MWh"] = dt * dis.sum(axis=0)
-        summary["energy_curtailed_MWh"] = dt * curt.sum(axis=0)
-        summary["full_cycles"] = summary["energy_discharged_MWh"] / E_max if E_max > 0 else 0.0
-        summary["simultaneous_steps"] = both.sum(axis=0)  # should be ~0 after Step 3
+        summary["bess_revenue"] = dt * (spot * (dis - cha - curt)).sum(axis=0)  # EUR per week
+        summary["energy_charged_mwh"] = dt * cha.sum(axis=0)
+        summary["energy_discharged_mwh"] = dt * dis.sum(axis=0)
+        summary["energy_curtailed_mwh"] = dt * curt.sum(axis=0)
+        summary["full_cycles"] = summary["energy_discharged_mwh"] / E_max if E_max > 0 else 0.0
+        summary["simultaneous_steps"] = both.sum(axis=0)  # charging and discharging at once, should be 0
         summary["simultaneous_steps_price_le_0"] = (both & (spot <= 0)).sum(axis=0)
-        summary["simultaneous_MWh_price_gt_0"] = dt * (np.minimum(cha, dis) * (both & (spot > 0))).sum(axis=0)
+        summary["simultaneous_mwh_price_gt_0"] = dt * (np.minimum(cha, dis) * (both & (spot > 0))).sum(axis=0)
         summary.index.name = "scenario"
-        summary.to_csv(self.out_dir / "battery.csv")
+        summary.to_csv(self.out_dir / "bess_summary.csv")
 
     def write_matrix(self, name: str, values) -> None:
         """One (T, S) matrix per file. A deterministic model's (T,) series counts as one scenario."""
@@ -191,7 +219,7 @@ class DataExporter:
         # The model computes the IIS when it finds the problem infeasible
         if self.model.m.Status == GRB.INFEASIBLE:
             self.model.m.write(str(self.out_dir / "model.ilp"))
-            log.info(f"IIS written to {self.out_dir / 'model.ilp'}")
+            log.info("IIS written to %s", self.out_dir / "model.ilp")
 
     def earnings_percentiles(self) -> dict:
         """Distribution of each side's earnings over the scenarios, MEUR (for the fan charts).
@@ -203,8 +231,8 @@ class DataExporter:
         """
         quantiles = [5, 25, 50, 75, 95]
         sides = {
-            "G": (self.model.rev_G + self.model.rev_B_nc, "profit_G"),  # (no-contract profit, solved column)
-            "L": (self.model.cost_L, "profit_L"),
+            "G": (self.model.rev_G + self.model.rev_B_nc, "profit_g"),  # (no-contract profit, solved column)
+            "L": (self.model.cost_L, "profit_l"),
         }
         out = {}
         for side, (no_contract, column) in sides.items():
@@ -240,10 +268,10 @@ class DataExporter:
             "tau": model.data.tau,
             "theta": model.theta,
             "E_max": model.E_max,
-            "S": get("S"),
-            "M": get("M"),
-            "w_G": get("w_G"),
-            "w_L": get("w_L"),
+            "S": get("strike_price"),
+            "M": get("baseload_volume"),
+            "w_G": get("gain_g"),
+            "w_L": get("gain_l"),
         }
         row["W"] = row["w_G"] + row["w_L"]
         row.update(self.earnings_percentiles())

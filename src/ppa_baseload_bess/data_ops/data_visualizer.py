@@ -1,3 +1,5 @@
+import json
+import logging
 from pathlib import Path
 
 import matplotlib
@@ -8,9 +10,7 @@ import numpy as np
 import pandas as pd
 from hydra.experimental.callback import Callback
 
-from ..utils.logger import get_logger
-
-log = get_logger(__name__)
+log = logging.getLogger(__name__)
 
 BLUE = "#2a78d6"    # generator
 ORANGE = "#eb6834"  # load
@@ -27,7 +27,7 @@ QUANTITIES = [  # column, axis label, scale
 
 
 class DataVisualizer:
-    """Draw the figures of one run from the CSV files in results/<label>/.
+    """Draw the figures of one run from the files DataExporter wrote to Hydra's output folder.
     Reads and plots only; every number comes from data_exporter."""
 
     def __init__(self, cfg, model) -> None:
@@ -39,7 +39,7 @@ class DataVisualizer:
         self.run()  # the runner only creates the object
 
     def run(self) -> None:
-        if not (self.out_dir / "battery.csv").exists():
+        if not (self.out_dir / "bess_summary.csv").exists():
             log.info("No battery results, skipping battery plots")
             return
         self.read_results()
@@ -47,20 +47,20 @@ class DataVisualizer:
         limits = self.common_limits(cases)
         for case, (s, day) in cases.items():
             self.plot_case(case, s, day, limits)
-        log.info(f"Saved battery figures to {self.out_dir}")
+        log.info("Saved battery figures to %s", self.out_dir)
 
     def read_results(self) -> None:
         def read(name):
             return pd.read_csv(self.out_dir / f"{name}.csv", index_col="t")
 
         self.spot = read("spot_prices")
-        self.P_G = read("P_G")
-        self.p_cha = read("P_cha")
-        self.p_dis = read("P_dis")
-        self.soc = read("SOC")
-        variables = pd.read_csv(self.out_dir / "variables.csv", index_col="variable")["value"]
-        self.S, self.M = variables["S"], variables["M"]
-        self.profit_G = pd.read_csv(self.out_dir / "scenarios.csv", index_col="scenario")["profit_G"]
+        self.P_G = read("pv_power")
+        self.p_cha = read("bess_charge")
+        self.p_dis = read("bess_discharge")
+        self.soc = read("bess_soc")
+        scalars = json.loads((self.out_dir / "scalar_results.json").read_text())
+        self.S, self.M = scalars["strike_price"], scalars["baseload_volume"]
+        self.profit_G = pd.read_csv(self.out_dir / "scenarios.csv", index_col="scenario")["profit_g"]
 
     def select_cases(self) -> dict:
         """Three scenarios, ranked by the generator's profit with the contract:
@@ -252,7 +252,7 @@ class SweepHeatmapCallback(Callback):
         M_grid = table.pivot(index="beta_G", columns="beta_L", values="M")
 
         plot_beta_heatmaps(S_grid, M_grid, self.plot_path)
-        log.info(f"Saved {self.plot_path}")
+        log.info("Saved %s", self.plot_path)
 
 
 def plot_earnings_fan(table, x, x_label, out_path) -> None:
@@ -305,4 +305,4 @@ class SweepFanCallback(Callback):
         for column, value in self.fixed.items():  # keep one slice of the grid
             table = table[np.isclose(table[column], value)]
         plot_earnings_fan(table.sort_values(self.x), self.x, self.x_label, sweep_dir / f"{self.sweep_name}_earnings_vs_{self.x}.png")
-        log.info(f"Saved {self.plot_path}")
+        log.info("Saved %s", self.plot_path)

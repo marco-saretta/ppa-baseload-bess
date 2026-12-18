@@ -1,19 +1,17 @@
 import json
+import logging
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import requests
 
-from ..utils.logger import get_logger
-
-
-log = get_logger(__name__)
+log = logging.getLogger(__name__)
 
 
 class DataPreprocessor:
     """Download Energinet datasets to data/raw/, clean them into data/preprocessed/
-    and bootstrap scenarios into data/scenarios/<label>/."""
+    and bootstrap scenarios into data/scenarios/n<scenarios>_d<days>_seed<seed>/."""
 
     def __init__(self, cfg) -> None:
         self.cfg = cfg
@@ -26,14 +24,14 @@ class DataPreprocessor:
         self.preprocessed_dir = self.data_dir / "preprocessed"
         self.raw_dir.mkdir(parents=True, exist_ok=True)
         self.preprocessed_dir.mkdir(parents=True, exist_ok=True)
-        # One folder per simulation, since the scenarios depend on its config
-        self.scenario_dir = self.data_dir / "scenarios" / self.cfg.simulations.label
+        # One folder per draw: n<scenarios>_d<days>_seed<seed> (config/paths), so other draws are not overwritten
+        self.scenario_dir = Path(self.cfg.paths.scenarios)
         self.scenario_dir.mkdir(parents=True, exist_ok=True)
 
     def run(self) -> None:
         if self.is_preprocessed():
             log.info(
-                f"Vasiliki, preprocessed data already in {self.preprocessed_dir}, skipping download and preprocessing"
+                "Preprocessed data already in %s, skipping download and preprocessing", self.preprocessed_dir
             )
         else:
             self.prepare_spot_prices()
@@ -70,7 +68,7 @@ class DataPreprocessor:
         time steps, columns are scenarios) and drawn_days.csv with the source dates.
         """
         scen_cfg = self.cfg.simulations.scenarios
-        log.info(f"Start generating {scen_cfg.n_scenarios} scenarios of {scen_cfg.horizon_days} days")
+        log.info("Start generating %d scenarios of %d days", scen_cfg.n_scenarios, scen_cfg.horizon_days)
 
         # Preprocessed file name -> column to use
         series = {
@@ -96,7 +94,7 @@ class DataPreprocessor:
         steps_in_day = df.groupby(day_of_step).size()
         days = steps_in_day.index[steps_in_day == steps_per_day]
         df = df[day_of_step.isin(days)]
-        log.info(f"Drawing from {len(days)} days between {days[0].date()} and {days[-1].date()}")
+        log.info("Drawing from %d days between %s and %s", len(days), days[0].date(), days[-1].date())
 
         # drawn[s, d] is the index in `days` of the d-th day of scenario s
         rng = np.random.default_rng(scen_cfg.seed)
@@ -118,7 +116,7 @@ class DataPreprocessor:
         drawn_days.index.name = "day"
         drawn_days.to_csv(self.scenario_dir / "drawn_days.csv")
 
-        log.info(f"Saved scenarios to {self.scenario_dir}")
+        log.info("Saved scenarios to %s", self.scenario_dir)
 
     def _fetch_energinet_dataset(self, dataset: str, **params) -> pd.DataFrame:
         """Fetch a whole dataset from the Energinet API as a DataFrame.
@@ -140,7 +138,7 @@ class DataPreprocessor:
     def download_spot_prices(self) -> None:
         out_path = self.raw_dir / "raw_spot_prices.csv"
         if out_path.exists():
-            log.info(f"Spot prices already downloaded at {out_path}, skipping")
+            log.info("Spot prices already downloaded at %s, skipping", out_path)
             return
 
         log.info("Start downloading spot prices")
@@ -152,12 +150,12 @@ class DataPreprocessor:
             sort="TimeUTC ASC",
         )
         df.to_csv(out_path, index=False)
-        log.info(f"Saved spot prices to {out_path}")
+        log.info("Saved spot prices to %s", out_path)
 
     def download_power_system(self) -> None:
         out_path = self.raw_dir / "raw_power_system.csv"
         if out_path.exists():
-            log.info(f"Power system data already downloaded at {out_path}, skipping")
+            log.info("Power system data already downloaded at %s, skipping", out_path)
             return
 
         log.info("Start downloading power system data")
@@ -165,12 +163,12 @@ class DataPreprocessor:
             "PowerSystemRightNow", start=self.data_cfg.start, end=self.data_cfg.end, sort="Minutes1UTC ASC"
         )
         df.to_csv(out_path, index=False)
-        log.info(f"Saved power system data to {out_path}")
+        log.info("Saved power system data to %s", out_path)
 
     def download_consumption(self) -> None:
         out_path = self.raw_dir / "raw_consumption.csv"
         if out_path.exists():
-            log.info(f"Consumption data already downloaded at {out_path}, skipping")
+            log.info("Consumption data already downloaded at %s, skipping", out_path)
             return
 
         log.info("Start downloading consumption data")
@@ -178,7 +176,7 @@ class DataPreprocessor:
             "ConsumptionConsumerCategoryHour", start=self.data_cfg.start, end=self.data_cfg.end, sort="TimeUTC ASC"
         )
         df.to_csv(out_path, index=False)
-        log.info(f"Saved consumption data to {out_path}")
+        log.info("Saved consumption data to %s", out_path)
 
     # Preprocess
 
@@ -192,7 +190,7 @@ class DataPreprocessor:
 
         out_path = self.preprocessed_dir / "spot_prices.csv"
         df.to_csv(out_path)
-        log.info(f"Saved preprocessed spot prices to {out_path}")
+        log.info("Saved preprocessed spot prices to %s", out_path)
 
     def preprocess_power_system(self) -> None:
         """All numeric columns in MW, averaged from 1-minute data. Gaps are interpolated."""
@@ -207,7 +205,7 @@ class DataPreprocessor:
         df = df.interpolate(method="time")
 
         df.to_csv(self.preprocessed_dir / "power_system.csv")
-        log.info(f"Saved preprocessed power system data to {self.preprocessed_dir / 'power_system.csv'}")
+        log.info("Saved preprocessed power system data to %s", self.preprocessed_dir / "power_system.csv")
 
         # Renewable production series used by the model, one file each
         for column, filename in {
@@ -216,7 +214,7 @@ class DataPreprocessor:
             "OnshoreWindPower": "onshore_wind_data.csv",
         }.items():
             df[[column]].to_csv(self.preprocessed_dir / filename)
-            log.info(f"Saved {column} to {self.preprocessed_dir / filename}")
+            log.info("Saved %s to %s", column, self.preprocessed_dir / filename)
 
     def preprocess_consumption(self) -> None:
         """DK1 business ("Erhverv") consumption in MWh per time step.
@@ -239,4 +237,4 @@ class DataPreprocessor:
 
         out_path = self.preprocessed_dir / "consumption.csv"
         df.to_csv(out_path)
-        log.info(f"Saved preprocessed consumption data to {out_path}")
+        log.info("Saved preprocessed consumption data to %s", out_path)

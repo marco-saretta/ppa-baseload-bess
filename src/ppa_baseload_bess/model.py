@@ -9,7 +9,7 @@ from omegaconf import DictConfig, OmegaConf
 
 from .utils.risk import risk_adjusted
 
-logger = logging.getLogger(__name__)
+log = logging.getLogger(__name__)
 
 
 class Model:
@@ -36,6 +36,7 @@ class Model:
         # write_mps is not a Gurobi parameter: solve() uses it.
         params = OmegaConf.to_container(self.cfg.solver, resolve=True)
         self.write_mps = params.pop("write_mps", False)
+        params["LogToConsole"] = 0  # Gurobi's log, licence banner included, reaches console and main.log via logging
         self.env = gp.Env(params=params)  # shared with the no-contract model in battery_only_revenue()
         self.m = gp.Model("ppa_baseload_bess", env=self.env)
 
@@ -43,9 +44,8 @@ class Model:
         self.m.Params.NonConvex = 2  # Allow the bilinear term S×M
         self.m.Params.OutputFlag = 1
         self.m.Params.DualReductions = 0  # Report INFEASIBLE or UNBOUNDED, not the ambiguous INF_OR_UNBD
-        self.m.Params.LogFile = str(Path(self.cfg.paths.run) / "gurobi.log")  # presolve and branch-and-bound
 
-        logger.info("Initialized Gurobi model %r", self.m.ModelName)
+        log.info("Initialized Gurobi model %r", self.m.ModelName)
 
     def add_battery(self, m, prefix: str = ""):
         """Battery feasible set B_ω: variables and constraints B1–B5, shape (T, S),
@@ -90,7 +90,7 @@ class Model:
         return self.dt * (spot * (p_d.X - p_c.X - c.X)).sum(axis=0)
 
     def add_parameters(self):
-        logger.info("Start adding parameters")
+        log.info("Start adding parameters")
 
         sc = self.data.sc  # scenario data, every series has shape (T, S)
         self.p = sc.probabilities  # probability of each scenario, shape (S,)
@@ -135,10 +135,10 @@ class Model:
         self.theta = self.data.target  # θ: share of M·H that must be matched by own energy
         self.H = self.T * self.dt  # H = T·Δt: hours in the horizon
 
-        logger.info("End adding parameters")
+        log.info("End adding parameters")
 
     def add_variables(self):
-        logger.info("Start adding variables")
+        log.info("Start adding variables")
         self.v = SimpleNamespace()  # Namespace for all Gurobi decision variables
 
         # Contract
@@ -172,10 +172,10 @@ class Model:
         self.v.bess_SOC, self.v.bess_p_cha, self.v.bess_p_dis, self.v.P_curt = self.add_battery(self.m)
         self.v.q = self.m.addMVar((self.T, self.S), lb=0, name="q")  # MW, shape (T, S)
 
-        logger.info("End adding variables")
+        log.info("End adding variables")
 
     def add_constraints(self):
-        logger.info("Start adding contraints")
+        log.info("Start adding contraints")
         v = self.v
         p = self.p
         dt = self.dt
@@ -215,36 +215,36 @@ class Model:
         self.m.addConstr(v.log_w_G == nlfunc.log(v.w_G), name="log_gain_G")  # log_w_G = log(w_G)
         self.m.addConstr(v.log_w_L == nlfunc.log(v.w_L), name="log_gain_L")
 
-        logger.info("End adding contraints")
+        log.info("End adding contraints")
 
     def add_objective(self):
-        logger.info("Start adding objective")
+        log.info("Start adding objective")
 
         self.obj_expression = self.data.tau * self.v.log_w_G + (1 - self.data.tau) * self.v.log_w_L
 
         self.m.setObjective(self.obj_expression, GRB.MAXIMIZE)
-        logger.info("End adding objective")
+        log.info("End adding objective")
 
     def solve(self):
         if self.write_mps:  # config/solver: write_mps: true
             self.m.write(str(Path(self.cfg.paths.run) / "model.mps.bz2"))
 
-        logger.info("Solving the model...")
+        log.info("Solving the model...")
         self.m.optimize()
 
         if self.m.Status == GRB.INFEASIBLE:
-            logger.warning("Model is infeasible, computing the IIS")
+            log.warning("Model is infeasible, computing the IIS")
             self._compute_iis()
             return
 
         if self.m.Status != GRB.OPTIMAL:
-            logger.warning("Model did not reach optimality, Gurobi status %d", self.m.Status)
+            log.warning("Model did not reach optimality, Gurobi status %d", self.m.Status)
             return
 
-        logger.info("Optimal, objective %.6g", self.m.ObjVal)
+        log.info("Optimal, objective %.6g", self.m.ObjVal)
         w_G, w_L = self.v.w_G.X, self.v.w_L.X
-        logger.info("Gains: w_G = %.6g, w_L = %.6g, total = %.6g EUR", w_G, w_L, w_G + w_L)
-        logger.info("Generator share of the gain = %.3f (tau = %.3f)", w_G / (w_G + w_L), self.data.tau)
+        log.info("Gains: w_G = %.6g, w_L = %.6g, total = %.6g EUR", w_G, w_L, w_G + w_L)
+        log.info("Generator share of the gain = %.3f (tau = %.3f)", w_G / (w_G + w_L), self.data.tau)
 
     def _compute_iis(self):
         """Log a minimal set of constraints and bounds that cannot all hold (the IIS).
@@ -271,5 +271,5 @@ class Model:
         bounds = np.concatenate(
             [in_iis(m.getVars(), "VarName", "IISLB") + " lb", in_iis(m.getVars(), "VarName", "IISUB") + " ub"]
         )
-        logger.warning("IIS constraints: %s", ", ".join(constrs))
-        logger.warning("IIS bounds: %s", ", ".join(bounds))
+        log.warning("IIS constraints: %s", ", ".join(constrs))
+        log.warning("IIS bounds: %s", ", ".join(bounds))

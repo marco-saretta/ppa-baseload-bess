@@ -5,6 +5,9 @@ root: "${hydra:runtime.cwd}"
 # Input data - Downloaded and preprocessed by DataPreprocessor
 data: "${paths.root}/data"
 
+# Scenarios: one folder per draw, named after what defines it, e.g. data/scenarios/n200_d7_seed42/
+scenarios: "${paths.data}/scenarios/n${simulations.scenarios.n_scenarios}_d${simulations.scenarios.horizon_days}_seed${simulations.scenarios.seed}"
+
 # One run: Hydra's output folder, outputs/<date>/<time>/ (or multirun/<date>/<time>/<job>/ in a sweep).
 # Results (CSV), figures, run.log, gurobi.log and .hydra/ (composed config, overrides) all go here.
 run: "${hydra:runtime.output_dir}"

@@ -32,3 +32,6 @@ module-root = "src"
 
 [tool.ruff]
 line-length = 120
+
+[tool.ruff.lint]
+extend-select = ["G", "LOG"]  # logging: lazy %-formatting, no f-strings in log calls
