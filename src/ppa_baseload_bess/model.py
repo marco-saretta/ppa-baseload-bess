@@ -51,7 +51,6 @@ class Model:
         """Battery feasible set B_ω: variables and constraints B1–B5, shape (T, S),
         added to the Gurobi model m. Used for the contract model, and in Step 5 for the no-contract LP."""
         dt = self.dt
-        M = self.data.bigM
         e = m.addMVar((self.T, self.S), lb=0, ub=self.E_max, name=f"{prefix}SOC")  # B2: 0 ≤ e ≤ E̅
         p_c = m.addMVar((self.T, self.S), lb=0, ub=self.P_bess, name=f"{prefix}P_cha")  # B3: 0 ≤ p^c ≤ P̅^B
         p_d = m.addMVar((self.T, self.S), lb=0, ub=self.P_bess, name=f"{prefix}P_dis")  # B3: 0 ≤ p^d ≤ P̅^B
@@ -74,8 +73,9 @@ class Model:
         end_of_day = np.arange(steps - 1, self.T, steps)  # last step of each day: 95, 191, ..., 671
         m.addConstr(e[end_of_day, :] == self.E0, name=f"{prefix}soc_daily")
 
-        m.addConstr(p_c <= (1 - z) * M)
-        m.addConstr(p_d <= z * M)
+        # B6: no charging and discharging at once; big-M = P̅^B, the tightest valid value
+        m.addConstr(p_c <= (1 - z) * self.P_bess)  # z = 0: may charge
+        m.addConstr(p_d <= z * self.P_bess)  # z = 1: may discharge
         return e, p_c, p_d, c
 
     def battery_only_revenue(self) -> np.ndarray:
