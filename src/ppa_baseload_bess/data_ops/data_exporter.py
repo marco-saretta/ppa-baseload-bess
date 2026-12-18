@@ -19,19 +19,10 @@ STATUS_NAMES = {
     GRB.SUBOPTIMAL: "SUBOPTIMAL",
 }
 
-# Gurobi variable name -> name in the output files; every other variable is only lowercased.
+# Scalars keep the model's symbols (S, M, w_G, ...) in scalar_results.json and the sweep table.
+# Per-scenario and (t, scenario) variables: Gurobi name -> name in the output files; others only lowercased.
 # Suffix _g: the generator (PV + battery), _l: the load (buyer).
 NAMES = {
-    "S": "strike_price",  # EUR/MWh
-    "M": "baseload_volume",  # MW
-    "u_G": "utility_g",  # mean-CVaR utility with the contract, EUR
-    "u_L": "utility_l",
-    "w_G": "gain_g",  # utility gain over no contract, EUR: the Nash bargaining terms
-    "w_L": "gain_l",
-    "log_w_G": "log_gain_g",
-    "log_w_L": "log_gain_l",
-    "VaR_G": "value_at_risk_g",  # EUR
-    "VaR_L": "value_at_risk_l",
     "VaR_aux_G": "shortfall_below_var_g",  # per scenario, EUR, used for the CVaR
     "VaR_aux_L": "shortfall_below_var_l",
     "P_cha": "bess_charge",  # MW, from own PV
@@ -48,7 +39,7 @@ class DataExporter:
     .hydra/           the settings the run used (written by Hydra)
     main.log          the run's log, Gurobi's output included (Hydra)
     solver_status.json   status, solve time, objective, best bound, gap, nodes
-    scalar_results.json  every scalar variable: strike_price, baseload_volume, gain_g, ...  (only if solved)
+    scalar_results.json  every scalar variable, model symbols: S, M, w_G, w_L, u_G, VaR_G, ...  (only if solved)
     scenarios.csv     one row per scenario: probability, profits without the contract and,
                       if solved, every per-scenario variable, the gain and the matched share
     spot_prices.csv   inputs as matrices: index t, one column per scenario s0, s1, ...,
@@ -85,7 +76,7 @@ class DataExporter:
 
     def read_variables(self) -> None:
         """Split the solution by index: scalars ("S"), per scenario ("profit_G[3]")
-        and per time step and scenario ("SOC[12,3]"), named as in NAMES."""
+        and per time step and scenario ("SOC[12,3]"); the last two renamed as in NAMES."""
         if not self.has_solution:
             return
         m = self.model.m
@@ -93,9 +84,9 @@ class DataExporter:
         parts = pd.Series(m.getAttr("VarName", all_vars)).str.extract(
             r"^(?P<variable>\w+)(?:\[(?P<i>\d+)(?:,(?P<j>\d+))?\])?$"
         )
-        parts["variable"] = parts["variable"].replace(NAMES).str.lower()  # names in the output files
         parts["value"] = m.getAttr("X", all_vars)
         is_scalar = parts["i"].isna()
+        parts.loc[~is_scalar, "variable"] = parts.loc[~is_scalar, "variable"].replace(NAMES).str.lower()
         is_matrix = parts["j"].notna()
         is_scenario = ~is_scalar & ~is_matrix
 
@@ -268,10 +259,10 @@ class DataExporter:
             "tau": model.data.tau,
             "theta": model.theta,
             "E_max": model.E_max,
-            "S": get("strike_price"),
-            "M": get("baseload_volume"),
-            "w_G": get("gain_g"),
-            "w_L": get("gain_l"),
+            "S": get("S"),
+            "M": get("M"),
+            "w_G": get("w_G"),
+            "w_L": get("w_L"),
         }
         row["W"] = row["w_G"] + row["w_L"]
         row.update(self.earnings_percentiles())

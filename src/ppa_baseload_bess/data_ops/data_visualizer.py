@@ -59,7 +59,7 @@ class DataVisualizer:
         self.p_dis = read("bess_discharge")
         self.soc = read("bess_soc")
         scalars = json.loads((self.out_dir / "scalar_results.json").read_text())
-        self.S, self.M = scalars["strike_price"], scalars["baseload_volume"]
+        self.S, self.M = scalars["S"], scalars["M"]
         self.profit_G = pd.read_csv(self.out_dir / "scenarios.csv", index_col="scenario")["profit_g"]
 
     def select_cases(self) -> dict:
