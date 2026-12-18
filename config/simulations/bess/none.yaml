@@ -1,0 +1,6 @@
+# No battery: the paper-1 benchmark (size 0 gives P = 0 and E0 = 0)
+defaults:
+  - default
+  - _self_
+
+size: 0

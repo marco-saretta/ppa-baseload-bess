@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import gurobipy as gp
 import numpy as np
-from gurobipy import GRB
+from gurobipy import GRB, nlfunc
 from omegaconf import DictConfig
 
 from .utils.risk import risk_adjusted
@@ -208,8 +208,9 @@ class Model:
         self.m.addConstr(v.w_L == v.u_L - self.d_L, name="gain_L")
 
         # --- Nash bargaining ---
-        self.m.addGenConstrLog(v.w_G, v.log_w_G, name="log_gain_G")  # log_w_G = log(w_G)
-        self.m.addGenConstrLog(v.w_L, v.log_w_L, name="log_gain_L")
+        # Gurobi 14: nonlinear constraints (NLConstr) replace the deprecated addGenConstrLog
+        self.m.addConstr(v.log_w_G == nlfunc.log(v.w_G), name="log_gain_G")  # log_w_G = log(w_G)
+        self.m.addConstr(v.log_w_L == nlfunc.log(v.w_L), name="log_gain_L")
 
         logger.info("End adding contraints")
 
@@ -252,12 +253,13 @@ class Model:
             names = np.array(m.getAttr(name_attr, objects), dtype=object)
             return names[np.array(m.getAttr(iis_attr, objects), dtype=bool)]
 
-        # Linear, quadratic (here: those with S * M) and general (log) constraints are separate lists in Gurobi
+        # Linear, quadratic (here: those with S * M), general and nonlinear (log) constraints are separate lists in Gurobi
         constrs = np.concatenate(
             [
                 in_iis(m.getConstrs(), "ConstrName", "IISConstr"),
                 in_iis(m.getQConstrs(), "QCName", "IISQConstr"),
                 in_iis(m.getGenConstrs(), "GenConstrName", "IISGenConstr"),
+                in_iis(m.getNLConstrs(), "NLCName", "IISNLConstr"),
             ]
         )
         bounds = np.concatenate(

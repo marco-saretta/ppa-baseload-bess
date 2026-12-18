@@ -1,0 +1,9 @@
+# Battery of the seller (nested group, lands in simulations.bess).
+# Pick another one with:  uv run main.py simulations/bess=<name>
+# Keys go directly here, without a "bess:" line on top.
+
+size: 10          # E: energy capacity, MWh
+c_rate: 0.5       # P = c_rate * size: 5 MW, full discharge in 2 hours
+eta_cha: 0.95     # charging efficiency
+eta_dis: 0.98     # discharging efficiency
+SOC_start: 0.5    # E0 = SOC_start * size, also the state of charge at every day end
